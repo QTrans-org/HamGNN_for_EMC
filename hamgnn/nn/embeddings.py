@@ -83,7 +83,10 @@ class RadialBasisEdgeEncoding(GraphModuleMixin, torch.nn.Module):
         pos = data.pos
 
         # Calculate edge directions and lengths
-        edge_dir = (pos[i] + nbr_shift) - pos[j]
+        if "emc_displacement" in data:
+            edge_dir = data["emc_displacement"]
+        else:
+            edge_dir = (pos[i] + nbr_shift) - pos[j]
         edge_length = edge_dir.norm(dim=-1)
 
         # Update data with computed edge vectors and lengths

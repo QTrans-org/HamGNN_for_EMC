@@ -119,7 +119,11 @@ class HamGNNPlusPlusOut(nn.Module):
                  zero_point_shift: bool = False,
                  add_H_nonsoc: bool = False,
                  get_nonzero_mask_tensor: bool = False,
-                 calculate_sparsity: bool = True
+                 calculate_sparsity: bool = True,
+                 use_spin_length: bool = False,
+                 abacus_basis=None,
+                 openmx_paos=None,
+                 legacy_multiplicity: bool = False
                  ):
         
         super().__init__()
@@ -169,7 +173,28 @@ class HamGNNPlusPlusOut(nn.Module):
         # Initialize configurations
         self._configure_band_num_control(band_num_control)
         self._initialize_basis_information()
-        self._validate_input_irreps(irreps_in_node)
+        self.use_spin_length = use_spin_length
+        if use_spin_length:
+            if (not spin_constrained or soc_switch or not use_learned_weight or not ham_only
+                    or zero_point_shift or not symmetrize or calculate_band_energy):
+                raise ValueError("EMC requires a Hermitian, spin-constrained no-SOC H head "
+                                 "with learned weights; align labels and evaluate bands externally")
+            if self.ham_type == "abacus":
+                from ..emc.basis import decode
+                if not abacus_basis or self.nao_max != 27:
+                    raise ValueError("EMC ABACUS requires explicit abacus_basis and 27 slots")
+                self.abacus_basis = abacus_basis
+                self.basis_def, self.num_valence = decode(abacus_basis)
+            elif self.ham_type == "openmx":
+                if openmx_paos:
+                    if self.nao_max != 29:
+                        raise ValueError("openmx_paos requires a 29-slot OpenMX head")
+                    from ..emc.response import slots_for_pao
+                    for symbol, pao in openmx_paos.items():
+                        self.basis_def[Element(symbol).Z] = slots_for_pao(pao)
+            else:
+                raise ValueError("EMC supports ABACUS and OpenMX")
+        self._validate_input_irreps(irreps_in_node, legacy_multiplicity)
         self._initialize_irreducible_representations()
         
         # Clebsch-Gordan coefficients
@@ -322,7 +347,7 @@ class HamGNNPlusPlusOut(nn.Module):
             self.J_irreps_dimensions = torch.LongTensor(self.J_irreps_dimensions)
             self.K_irreps_dimensions = torch.LongTensor(self.K_irreps_dimensions)
 
-    def _validate_input_irreps(self, irreps_in_node):
+    def _validate_input_irreps(self, irreps_in_node, legacy_multiplicity=False):
         """Check that node features contain the required Hamiltonian irreps."""
         try:
             input_irreps = o3.Irreps(irreps_in_node)
@@ -347,7 +372,7 @@ class HamGNNPlusPlusOut(nn.Module):
         missing = [
             f"{multiplicity}x{l}{'e' if parity == 1 else 'o'}"
             for (l, parity), multiplicity in sorted(required.items())
-            if provided.get((l, parity), 0) < multiplicity
+            if provided.get((l, parity), 0) < (1 if legacy_multiplicity else multiplicity)
         ]
         if missing:
             raise ValueError(
@@ -477,6 +502,14 @@ class HamGNNPlusPlusOut(nn.Module):
                 Element['Sb'].Z: [0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18], # Sb
             }
         
+        elif self.nao_max == 29:
+            from DFT_interfaces.openmx.magnetism._defaults_data import PAO_dict
+            from ..emc.response import slots_for_pao
+            self.index_change = torch.LongTensor([0,1,2,5,3,4,8,6,7,11,9,10,14,16,12,15,13,19,21,17,20,18,25,26,24,27,23,28,22])
+            self.row = self.col = o3.Irreps("1x0e+1x0e+1x0e+1x1o+1x1o+1x1o+1x2e+1x2e+1x3o")
+            paos = {**PAO_dict, "La": "La8.0-s3p3d2f1", "Ni": "Ni8.0H-s3p3d2f1"}
+            self.basis_def = {Element(symbol).Z: slots_for_pao(pao) for symbol, pao in paos.items()}
+
         elif self.nao_max == 26:
             self.index_change = torch.LongTensor([0,1,2,5,3,4,8,6,7,11,13,9,12,10,16,18,14,17,15,22,23,21,24,20,25,19])       
             self.row = self.col = o3.Irreps("1x0e+1x0e+1x0e+1x1o+1x1o+1x2e+1x2e+1x3o")
@@ -1251,7 +1284,7 @@ class HamGNNPlusPlusOut(nn.Module):
 
         # Count edges per crystal using scatter operation
         edge_counter = torch.ones_like(source_nodes)
-        edges_per_crystal = scatter(edge_counter, data.batch[source_nodes], dim=0)
+        edges_per_crystal = scatter(edge_counter, data.batch[source_nodes], dim=0, dim_size=len(atoms_per_crystal))
 
         # Split off-site Hamiltonians by crystal based on edge counts
         offsite_by_crystal = torch.split(offsite_hamiltonians, edges_per_crystal.tolist(), dim=0)
@@ -2446,6 +2479,16 @@ class HamGNNPlusPlusOut(nn.Module):
         if self.nao_max == 26:  # Only 26 has f orbitals
             orbital_blocks.append((19, 26))  # f orbitals (7 components)
 
+        if self.use_spin_length:
+            # ABACUS and 29-slot OpenMX have different radial shell layouts.
+            orbital_blocks = []
+            start = 0
+            for multiplicity, irrep in self.row:
+                for _ in range(multiplicity):
+                    if irrep.l:
+                        orbital_blocks.append((start, start + irrep.dim))
+                    start += irrep.dim
+
         # Apply row-wise averaging (across orbital m components)
         for start_idx, end_idx in orbital_blocks:
             # Calculate mean across the angular momentum block
@@ -2950,7 +2993,7 @@ class HamGNNPlusPlusOut(nn.Module):
         # Return appropriate value based on raise_error parameter
         return all_elements_valid if raise_error else (all_elements_valid, missing_atomic_numbers)
 
-    def forward(self, data, graph_representation: dict = None):
+    def forward(self, data, graph_representation: dict = None, *, return_response=False):
         """
         Forward pass of the Hamiltonian prediction model.
 
@@ -2996,8 +3039,20 @@ class HamGNNPlusPlusOut(nn.Module):
         # Validate that all elements in the data are present in basis_def
         self.validate_elements_in_basis_def(data)
         
+        if return_response and not self.use_spin_length:
+            raise ValueError("EMC export requires use_spin_length=True")
+        if self.use_spin_length:
+            if self.ham_type == "abacus":
+                from ..emc.basis import verify
+                verify(data, self.abacus_basis)
+            else:
+                valid = self.create_orbital_validity_mask(data.z)[data.z].bool()
+                observed = data.Son.reshape(len(data.z), self.nao_max, self.nao_max).diagonal(dim1=1, dim2=2) > 0.1
+                if not torch.equal(valid, observed) or ("ao_mask" in data and not torch.equal(valid, data.ao_mask.bool())):
+                    raise ValueError("AO mask mismatch: check openmx_paos against Son and graph basis")
+
         # Data format compatibility handling
-        if 'H0_u' in data:
+        if not self.use_spin_length and 'H0_u' in data:
             # Handle legacy format from Hongyu yu's data
             Hon_u0 = data.H0_u[:len(data.z)].flatten(1)
             Hon_d0 = data.H0_d[:len(data.z)].flatten(1)
@@ -3009,9 +3064,9 @@ class HamGNNPlusPlusOut(nn.Module):
             data.Hoff = torch.stack([data.H_u[len(data.z):], data.H_d[len(data.z):]], dim=1).flatten(2)
 
         # Prepare combined Hamiltonian and overlap matrices if not present
-        if 'hamiltonian' not in data:
+        if not self.use_spin_length and 'hamiltonian' not in data:
             data.hamiltonian = self.concatenate_hamiltonians_by_crystal(data, data.Hon, data.Hoff)
-        if 'overlap' not in data:
+        if not self.use_spin_length and 'overlap' not in data:
             data.overlap = self.concatenate_hamiltonians_by_crystal(data, data.Son, data.Soff)
 
         # Extract node and edge attributes from graph representation
@@ -3237,8 +3292,8 @@ class HamGNNPlusPlusOut(nn.Module):
                 # Apply orbital masking
                 onsite_hamiltonian, offsite_hamiltonian = self.apply_orbital_masks_to_hamiltonians(onsite_hamiltonian, offsite_hamiltonian, data)
 
-                # For non-collinear spin without SOC, create block diagonal matrices
-                if not self.collinear_spin:
+                # EMC assembles spinors directly from the unshifted scalar prediction.
+                if not self.collinear_spin and not self.use_spin_length:
                     soc_onsite_real = torch.zeros_like(data.Hon).reshape(onsite_hamiltonian.shape[0], 2*self.nao_max, 2*self.nao_max)
                     soc_onsite_real[:, :self.nao_max, :self.nao_max] = onsite_hamiltonian.reshape(-1, self.nao_max, self.nao_max)
                     soc_onsite_real[:, self.nao_max:, self.nao_max:] = onsite_hamiltonian.reshape(-1, self.nao_max, self.nao_max)
@@ -3258,10 +3313,10 @@ class HamGNNPlusPlusOut(nn.Module):
                 # Identify magnetic atoms
                 magnetic_atoms = (data.spin_length > self.min_magnetic_moment)
 
-                # Extract cell shift information
-                data.unique_cell_shift, data.cell_shift_indices, data.cell_index_map = self.extract_unique_cell_vectors(data)
-                cell_shift_indices = data.cell_shift_indices.tolist()
-                cell_index_map = data.cell_index_map
+                if not self.use_spin_length:
+                    data.unique_cell_shift, data.cell_shift_indices, data.cell_index_map = self.extract_unique_cell_vectors(data)
+                    cell_shift_indices = data.cell_shift_indices.tolist()
+                    cell_index_map = data.cell_index_map
 
                 # Learn weight matrices if enabled
                 if self.use_learned_weight:
@@ -3285,6 +3340,20 @@ class HamGNNPlusPlusOut(nn.Module):
                     weight_onsite, weight_offsite = self.apply_orbital_masks_to_hamiltonians(weight_onsite, weight_offsite, data)
                     weight_onsite = weight_onsite.reshape(-1, self.nao_max, self.nao_max)
                     weight_offsite = weight_offsite.reshape(-1, self.nao_max, self.nao_max)
+
+                    if self.use_spin_length:
+                        from ..emc.response import Response, spin_hamiltonian
+                        scale = getattr(self, "emc_weight_scale", 1.)
+                        response = Response.build(
+                            data, inverse_edge_indices,
+                            self.construct_j_coupling_matrix(self.onsite_J_network(node_attr)),
+                            self.construct_j_coupling_matrix(self.offsite_J_network(edge_attr)),
+                            scale * weight_onsite, scale * weight_offsite,
+                            self.min_magnetic_moment, self.use_spin_length,
+                            flip_y_sign=self.flip_y_sign if self.ham_type == "abacus" else -1,
+                            source_decay_bohr=getattr(self, "source_decay_bohr", None))
+                        return spin_hamiltonian(self, data, response, onsite_hamiltonian,
+                                                offsite_hamiltonian, return_response)
 
                     # Store weights for later use
                     data.weight_on = weight_onsite

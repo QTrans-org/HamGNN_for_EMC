@@ -60,7 +60,10 @@ class SphericalHarmonicEdgeAttrs(GraphModuleMixin, torch.nn.Module):
         j, i = data.edge_index
         nbr_shift = data.nbr_shift
         pos = data.pos
-        edge_vec = (pos[i]+nbr_shift) - pos[j]  # j->i: ri-rj = rji
+        if "emc_displacement" in data:
+            edge_vec = data["emc_displacement"]
+        else:
+            edge_vec = (pos[i]+nbr_shift) - pos[j]  # j->i: ri-rj = rji
         edge_vec = torch.nn.functional.normalize(edge_vec, dim=-1) # eji Shape(Nedges, 3)
         edge_sh = self.sh(edge_vec[:, self.coord_change])
         data[self.out_field] = edge_sh
