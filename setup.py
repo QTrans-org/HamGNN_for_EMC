@@ -14,7 +14,7 @@ from setuptools import setup, find_packages
 
 setup(
     name="HamGNN",
-    version='2.3.0',
+    version='2.3.0+emc.3',
     description="Hamiltonian prediction via Graph Neural Network",
     download_url="",
     author="Yang Zhong",
@@ -24,6 +24,7 @@ setup(
     package_data={'': ['*.npz', '*.json'],},
     entry_points={
         "console_scripts": [
+            "hamgnn = hamgnn.main:HamGNN",
             "HamGNN2.0 = hamgnn.main:HamGNN",
             "band_cal = DFT_interfaces.openmx.band_cal:main",
             "graph_data_gen = DFT_interfaces.openmx.graph_data_gen:main",
@@ -41,7 +42,7 @@ setup(
         "tensorboard",
         "natsort",
         "numba",
-        "lmdb"
+        "lmdb", "h5py", "easydict", "PyYAML", "scipy", "opt_einsum"
     ],
     license="MIT",
     license_files="LICENSE",

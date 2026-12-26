@@ -237,6 +237,9 @@ def build_hamgnn_model(config):
         output_module = HamGNNPlusPlusOut(
             irreps_in_node=graph_representation.irreps_node_features, 
             irreps_in_edge=graph_representation.irreps_node_features, 
+            **({"use_spin_length": True, "abacus_basis": output_params.get("abacus_basis"),
+                "openmx_paos": output_params.get("openmx_paos"),
+                "calculate_sparsity": False} if output_params.get("use_spin_length") else {}),
             nao_max=output_params.nao_max, 
             ham_type=output_params.ham_type,
             ham_only=output_params.ham_only, 
@@ -493,6 +496,11 @@ def train_and_evaluate(config):
         - losses_metrics: Loss functions and metrics
         - profiler_params: Profiling and logging parameters
     """
+    if config.get("emc", {}).get("enabled", False):
+        from .emc.training import run
+        return run(config)
+    if config.output_nets.HamGNN_out.get("use_spin_length", False):
+        raise ValueError("use_spin_length requires emc.enabled=true")
     # Prepare dataset
     data_module = prepare_dataset(config)
     
