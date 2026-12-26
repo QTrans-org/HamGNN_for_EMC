@@ -16,6 +16,7 @@ Number = Union[float, complex]
 _FLOAT = r"[+-]?(?:(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?|inf|nan)"
 _COMPLEX_PAIR = re.compile(rf"\(\s*({_FLOAT})\s*,\s*({_FLOAT})\s*\)", re.IGNORECASE)
 _RECORD_HEADER = re.compile(r"^\s*([+-]?\d+)\s+([+-]?\d+)\s+([+-]?\d+)\s+(\d+)\s*$")
+_IONIC = re.compile(r"\bIonic(?:_| )Step\b")
 
 
 @dataclass(frozen=True)
@@ -75,7 +76,7 @@ class ABACUSCSRFile:
             first = handle.readline()
             if not first:
                 raise ValueError(f"empty ABACUS CSR file: {self.path}")
-            if "Ionic Step" in first:
+            if _IONIC.search(first):
                 self._read_hcontainer_header(handle, first)
             else:
                 self._read_legacy_header(handle, first)
@@ -107,7 +108,7 @@ class ABACUSCSRFile:
             if not line:
                 raise ValueError(f"missing CSR Format section: {self.path}")
             stripped = line.strip()
-            if "Ionic Step" in line:
+            if _IONIC.search(line):
                 ionic_step_headers += 1
             if "# print " in line and " matrix in real space " in line:
                 match = re.search(r"# print\s+(\S+)\s+matrix", line)
@@ -331,7 +332,7 @@ class ABACUSCSRFile:
                 stripped = line.strip()
                 if not stripped or stripped.startswith("#"):
                     continue
-                if "Ionic Step" in line:
+                if _IONIC.search(line):
                     raise ValueError(f"multiple ionic steps are not supported: {self.path}")
                 match = _RECORD_HEADER.match(line)
                 if not match:
