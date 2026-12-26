@@ -1,0 +1,61 @@
+# ABACUS no-SOC EMC training template. prepare() fills graph metadata.
+setup:
+  stage: fit
+  accelerator: gpu
+  num_gpus: 1
+  precision: 32
+  ignore_warnings: false
+  resume: false
+  load_from_checkpoint: false
+  checkpoint_path: null
+dataset_params:
+  batch_size: 1
+  num_workers: 0
+  train_ratio: 0.8
+  val_ratio: 0.1
+  test_ratio: 0.1
+  split_file: null
+representation_nets:
+  HamGNN_pre:
+    # 27-slot head requires at least 29x2e and 20x3o.
+    irreps_node_features: 64x0e+64x0o+32x1o+16x1e+12x2o+30x2e+20x3o+9x3e+4x4o+9x4e+4x5o+4x5e+2x6e
+    legacy_edge_update: false
+    build_internal_graph: false
+    num_layers: 3
+    num_radial: 64
+    cutoff: 26.0
+    use_corr_prod: false
+output_nets:
+  HamGNN_out:
+    ham_type: abacus
+    nao_max: 27
+    ham_only: true
+    symmetrize: true
+    add_H0: false  # enable with emc.h0_path once a matching bare H0 exists
+    zero_point_shift: true
+    spin_constrained: true
+    soc_switch: false
+    use_spin_length: true
+    collinear_spin: false
+    minMagneticMoment: 0.15  # Fe example only, in mu_B
+    nonlinearity_type: gate
+    calculate_band_energy: false
+    num_k: 1
+    k_path: [[0, 0, 0]]
+    band_num_control: null
+optim_params:
+  lr: 0.01
+  lr_decay: 0.5
+  lr_patience: 5
+  gradient_clip_val: 0.0
+  min_epochs: 100
+  max_epochs: 3000
+  stop_patience: 30
+losses_metrics:
+  losses:
+    - {metric: mae, prediction: hamiltonian, target: hamiltonian, loss_weight: 27.211}
+emc:
+  enabled: true
+  seed: 666
+  h0_path: null
+  response_format: factorized

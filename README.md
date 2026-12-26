@@ -6,6 +6,8 @@
 
 Getting Started with HamGNN: [Online Documentation](https://hamgnn.readthedocs.io/en/latest/)
 
+**Electron–magnon coupling** · [ABACUS → HamGNN → QTrans 计算指南](examples/EMC/README.md) · [Training template](examples/EMC/train.yaml)
+
 ## Table of Contents
 - [1. Introduction to HamGNN](#1-introduction-to-hamgnn)
 - [2. Environment Configuration Requirements](#2-environment-configuration-requirements)
